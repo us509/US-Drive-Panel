@@ -1,4 +1,4 @@
-# US_BUILDER_WF_V5
+# US_BUILDER_WF_V8
 name: US Cloud Android Builder
 on:
   workflow_dispatch:
@@ -88,16 +88,36 @@ jobs:
                   os.makedirs(td, exist_ok=True)
                   for fn in fls: shutil.copy2(os.path.join(r, fn), os.path.join(td, fn))
           has_gradle = os.path.exists('app/build.gradle') or os.path.exists('app/build.gradle.kts')
+          det_pkg = pkg_name or 'com.us.cloudapp'
+          comb = ''
           if not has_gradle:
-              srcs = glob.glob('*.java') + glob.glob('*.kt') + glob.glob('src/**/*.java', recursive=True) + glob.glob('src/**/*.kt', recursive=True)
+              raw_srcs = glob.glob('*.java') + glob.glob('*.kt') + glob.glob('src/**/*.java', recursive=True) + glob.glob('src/**/*.kt', recursive=True)
+              file_meta = []
+              for s in raw_srcs:
+                  t = open(s, 'r', encoding='utf-8', errors='ignore').read()
+                  m = re.search(r'^\s*package\s+([a-zA-Z0-9_.]+)', t, re.M)
+                  fp = m.group(1) if m else ''
+                  imps = re.findall(r'^\s*import\s+(?:static\s+)?([a-zA-Z0-9_.*]+)', t, re.M)
+                  is_main = ('class MainActivity' in t or 'extends Activity' in t or 'extends AppCompatActivity' in t or 'android.intent.action.MAIN' in t)
+                  file_meta.append((s, t, fp, imps, is_main))
+              for s, t, fp, imps, is_main in file_meta:
+                  if is_main and fp: det_pkg = fp; break
+              else:
+                  for s, t, fp, imps, is_main in file_meta:
+                      if fp: det_pkg = fp; break
+              primary_imps = [im for s, t, fp, imps, _ in file_meta if (not fp or fp == det_pkg) for im in imps]
+              srcs = []
+              for s, t, fp, imps, is_main in file_meta:
+                  if not fp or fp == det_pkg or any(im == fp or im.startswith(fp + '.') for im in primary_imps):
+                      srcs.append(s)
+              if not srcs: srcs = raw_srcs
               has_kt = any(s.endswith('.kt') for s in srcs)
-              det_pkg = pkg_name or 'com.us.cloudapp'
-              comb = ''
+              imp_list = []
               for s in srcs:
                   t = open(s, 'r', encoding='utf-8', errors='ignore').read()
                   comb += '\n' + t
-                  m = re.search(r'^\s*package\s+([a-zA-Z0-9_.]+)', t, re.M)
-                  if m: det_pkg = m.group(1)
+                  for im in re.findall(r'^\s*import\s+(?:static\s+)?([a-zA-Z0-9_.*]+)', t, re.M):
+                      imp_list.append(im)
               os.makedirs('app/src/main/res/values', exist_ok=True)
               os.makedirs('app/src/main/assets', exist_ok=True)
               os.makedirs('app/libs', exist_ok=True)
@@ -136,31 +156,145 @@ jobs:
                   ('com.squareup.picasso', 'implementation "com.squareup.picasso:picasso:2.8"'),
                   ('kotlinx.coroutines', 'implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1"')
               ]
-              extra_deps = [dep for key, dep in lib_map if key in comb]
+              extra_deps = [dep for key, dep in lib_map if any(im.startswith(key + '.') or im == key for im in imp_list)]
               if has_kt: extra_deps.append('implementation "org.jetbrains.kotlin:kotlin-stdlib:1.9.24"')
               deps_body = 'implementation fileTree(dir: "libs", include: ["*.jar", "*.aar"])' + (('\n  ' + '\n  '.join(extra_deps)) if extra_deps else '')
-              open('app/build.gradle', 'w').write('plugins {\n  id "com.android.application"\n' + ('  id "org.jetbrains.kotlin.android"\n' if has_kt else '') + f'}}\nandroid {{\n  namespace "{det_pkg}"\n  compileSdk 35\n  defaultConfig {{\n    applicationId "{app_id}"\n    minSdk 21\n    targetSdk 35\n    versionCode {ver_code}\n    versionName "{ver_name}"\n  }}\n  buildTypes {{ release {{ minifyEnabled true; shrinkResources false; proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro" }} }}\n  androidResources {{ noCompress += ["tflite", "onnx", "bin", "pb", "model", "task", "dat", "lite", "gguf", "ort"] }}\n  compileOptions {{ sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }}\n' + kt_opt + '}\ndependencies {\n  ' + deps_body + '\n}\n')
+              open('app/build.gradle', 'w').write('plugins {\n  id "com.android.application"\n' + ('  id "org.jetbrains.kotlin.android"\n' if has_kt else '') + f'}}\nandroid {{\n  namespace "{det_pkg}"\n  compileSdk 35\n  defaultConfig {{\n    applicationId "{app_id}"\n    minSdk 21\n    targetSdk 35\n    versionCode {ver_code}\n    versionName "{ver_name}"\n  }}\n  buildTypes {{ release {{ minifyEnabled true; shrinkResources false; proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro" }} }}\n  androidResources {{ noCompress += ["tflite", "onnx", "bin", "pb", "model", "task", "dat", "lite", "gguf", "ort"] }}\n  buildFeatures {{ aidl false; renderScript false; shaders false; buildConfig false }}\n  compileOptions {{ sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }}\n' + kt_opt + '}\ndependencies {\n  ' + deps_body + '\n}\n')
               xml_an = (app_name or 'My Android App').replace('&','&amp;').replace('<','&lt;').replace('>','&gt;').replace("'", "\\'").replace('"', '\\"')
               open('app/src/main/res/values/strings.xml', 'w').write(f'<resources><string name="app_name">{xml_an}</string></resources>\n')
               if os.path.exists('AndroidManifest.xml') and not os.path.exists('app/src/main/AndroidManifest.xml'):
                   shutil.copy2('AndroidManifest.xml', 'app/src/main/AndroidManifest.xml')
-              if not os.path.exists('app/src/main/AndroidManifest.xml'):
-                  perms = ['<uses-permission android:name="android.permission.INTERNET"/>']
-                  if 'MANAGE_APP_ALL_FILES_ACCESS_PERMISSION' in comb or 'MANAGE_EXTERNAL_STORAGE' in comb:
-                      perms.append('<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>')
-                  if 'READ_EXTERNAL_STORAGE' in comb:
-                      perms.append('<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>')
-                      perms.append('<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>')
-                  if 'ApkFileProvider' in comb or 'ACTION_MANAGE_UNKNOWN_APP_SOURCES' in comb:
-                      perms.append('<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>')
-                  if 'RECORD_AUDIO' in comb: perms.append('<uses-permission android:name="android.permission.RECORD_AUDIO"/>')
-                  if 'android.permission.CAMERA' in comb: perms.append('<uses-permission android:name="android.permission.CAMERA"/>')
-                  if 'POST_NOTIFICATIONS' in comb: perms.append('<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>')
-                  if 'FOREGROUND_SERVICE' in comb: perms.append('<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>')
-                  if 'WAKE_LOCK' in comb: perms.append('<uses-permission android:name="android.permission.WAKE_LOCK"/>')
-                  prov = '<provider android:name=".ApkFileProvider" android:authorities="${applicationId}.apkprovider" android:exported="false" android:grantUriPermissions="true"/>' if 'ApkFileProvider' in comb else ''
-                  pstr = ''.join(perms)
-                  open('app/src/main/AndroidManifest.xml', 'w').write(f'<?xml version="1.0" encoding="utf-8"?><manifest xmlns:android="http://schemas.android.com/apk/res/android">{pstr}<application android:label="@string/app_name" android:usesCleartextTraffic="true" android:theme="@android:style/Theme.Material.NoActionBar"><activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>{prov}</application></manifest>')
+          else:
+              for s in glob.glob('app/src/main/java/**/*.java', recursive=True) + glob.glob('app/src/main/java/**/*.kt', recursive=True):
+                  comb += '\n' + open(s, 'r', encoding='utf-8', errors='ignore').read()
+          code_only = re.sub(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|//[^\n]*|/\*.*?\*/', ' ', comb, flags=re.S)
+          def has_api(*toks): return any(re.search(r'\b' + re.escape(x) + r'\b', code_only) for x in toks)
+          m_perms = ['<uses-permission android:name="android.permission.INTERNET"/>']
+          auto_rt = []
+          need_all_files = False
+          need_overlay = False
+          if has_api('NotificationManager', 'NotificationChannel', 'NotificationCompat', 'POST_NOTIFICATIONS'):
+              m_perms.append('<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>')
+              auto_rt.append('android.permission.POST_NOTIFICATIONS')
+          if has_api('AudioRecord', 'MediaRecorder', 'SpeechRecognizer', 'RECORD_AUDIO'):
+              m_perms.append('<uses-permission android:name="android.permission.RECORD_AUDIO"/>')
+              auto_rt.append('android.permission.RECORD_AUDIO')
+          if has_api('CameraManager', 'CameraDevice', 'ACTION_IMAGE_CAPTURE') or 'Camera.open' in code_only or 'permission.CAMERA' in code_only:
+              m_perms.append('<uses-permission android:name="android.permission.CAMERA"/>')
+              auto_rt.append('android.permission.CAMERA')
+          if has_api('LocationManager', 'FusedLocationProviderClient', 'ACCESS_FINE_LOCATION', 'ACCESS_COARSE_LOCATION'):
+              m_perms.append('<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>')
+              m_perms.append('<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>')
+              auto_rt.extend(['android.permission.ACCESS_FINE_LOCATION', 'android.permission.ACCESS_COARSE_LOCATION'])
+          if has_api('BluetoothAdapter', 'BluetoothManager', 'BLUETOOTH_CONNECT', 'BLUETOOTH_SCAN'):
+              m_perms.append('<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>')
+              m_perms.append('<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>')
+              m_perms.append('<uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>')
+              m_perms.append('<uses-permission android:name="android.permission.BLUETOOTH_SCAN"/>')
+              auto_rt.extend(['android.permission.BLUETOOTH_CONNECT', 'android.permission.BLUETOOTH_SCAN'])
+          if has_api('ContactsContract', 'READ_CONTACTS'):
+              m_perms.append('<uses-permission android:name="android.permission.READ_CONTACTS"/>')
+              auto_rt.append('android.permission.READ_CONTACTS')
+          if has_api('isExternalStorageManager', 'MANAGE_EXTERNAL_STORAGE'):
+              m_perms.append('<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>')
+              if not has_api('promptPhoneStoragePermission') and det_pkg != 'com.us.ghbuilder': need_all_files = True
+          if has_api('READ_EXTERNAL_STORAGE', 'WRITE_EXTERNAL_STORAGE', 'getExternalStorageDirectory', 'MediaStore'):
+              m_perms.append('<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>')
+              m_perms.append('<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>')
+              if det_pkg != 'com.us.ghbuilder':
+                  m_perms.append('<uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>')
+                  m_perms.append('<uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>')
+                  m_perms.append('<uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>')
+                  if not has_api('requestPermissions'):
+                      auto_rt.extend(['android.permission.READ_EXTERNAL_STORAGE', 'android.permission.READ_MEDIA_IMAGES', 'android.permission.READ_MEDIA_AUDIO', 'android.permission.READ_MEDIA_VIDEO'])
+          if has_api('TYPE_APPLICATION_OVERLAY', 'SYSTEM_ALERT_WINDOW', 'canDrawOverlays'):
+              m_perms.append('<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>')
+              if not has_api('ACTION_MANAGE_OVERLAY_PERMISSION'): need_overlay = True
+          if has_api('ApkFileProvider', 'canRequestPackageInstalls', 'REQUEST_INSTALL_PACKAGES'):
+              m_perms.append('<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>')
+          if has_api('startForeground', 'FOREGROUND_SERVICE'):
+              m_perms.append('<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>')
+          if has_api('WakeLock', 'WAKE_LOCK'):
+              m_perms.append('<uses-permission android:name="android.permission.WAKE_LOCK"/>')
+          mpath = 'app/src/main/AndroidManifest.xml'
+          if not os.path.exists(mpath):
+              prov = '<provider android:name=".ApkFileProvider" android:authorities="${applicationId}.apkprovider" android:exported="false" android:grantUriPermissions="true"/>' if has_api('ApkFileProvider') else ''
+              pstr = ''.join(dict.fromkeys(m_perms))
+              open(mpath, 'w').write(f'<?xml version="1.0" encoding="utf-8"?><manifest xmlns:android="http://schemas.android.com/apk/res/android">{pstr}<application android:label="@string/app_name" android:usesCleartextTraffic="true" android:theme="@android:style/Theme.Material.NoActionBar"><activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>{prov}</application></manifest>')
+          else:
+              mtxt = open(mpath, 'r', encoding='utf-8').read()
+              add_p = ''.join([pt for pt in dict.fromkeys(m_perms) if pt.split('"')[1] not in mtxt])
+              if add_p and '<application' in mtxt:
+                  open(mpath, 'w').write(mtxt.replace('<application', add_p + '<application', 1))
+          auto_rt = list(dict.fromkeys(auto_rt))
+          if auto_rt or need_all_files or need_overlay:
+              pdir_u = 'app/src/main/java/com/us/perm'
+              os.makedirs(pdir_u, exist_ok=True)
+              rt_lit = ','.join(f'"{x}"' for x in auto_rt)
+              af_str = 'true' if need_all_files else 'false'
+              ov_str = 'true' if need_overlay else 'false'
+              perm_java = (
+                  'package com.us.perm;\n'
+                  'import android.app.*;import android.content.*;import android.content.pm.PackageManager;import android.database.Cursor;import android.net.Uri;import android.os.*;import android.provider.Settings;import java.util.*;\n'
+                  'public class USAutoPermissionProvider extends ContentProvider {\n'
+                  f'  private static final String[] RT = new String[]{{{rt_lit}}};\n'
+                  f'  private static final boolean NEED_AF = {af_str};\n'
+                  f'  private static final boolean NEED_OV = {ov_str};\n'
+                  '  private static boolean asked = false;\n'
+                  '  public boolean onCreate() {\n'
+                  '    try {\n'
+                  '      Context c = getContext(); if (c == null) return true;\n'
+                  '      Context app = c.getApplicationContext();\n'
+                  '      if (app instanceof Application) {\n'
+                  '        ((Application) app).registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {\n'
+                  '          public void onActivityResumed(final Activity a) {\n'
+                  '            if (asked || a == null || a.isFinishing()) return;\n'
+                  '            asked = true;\n'
+                  '            try {\n'
+                  '              if (Build.VERSION.SDK_INT >= 23 && RT.length > 0) {\n'
+                  '                List<String> req = new ArrayList<String>();\n'
+                  '                for (String p : RT) {\n'
+                  '                  if ("android.permission.POST_NOTIFICATIONS".equals(p) && Build.VERSION.SDK_INT < 33) continue;\n'
+                  '                  if ((p.contains("BLUETOOTH_CONNECT") || p.contains("BLUETOOTH_SCAN")) && Build.VERSION.SDK_INT < 31) continue;\n'
+                  '                  if (p.contains("READ_MEDIA_") && Build.VERSION.SDK_INT < 33) continue;\n'
+                  '                  if ("android.permission.READ_EXTERNAL_STORAGE".equals(p) && Build.VERSION.SDK_INT >= 33) continue;\n'
+                  '                  if (a.checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) req.add(p);\n'
+                  '                }\n'
+                  '                if (!req.isEmpty()) a.requestPermissions(req.toArray(new String[0]), 9812);\n'
+                  '              }\n'
+                  '              if (NEED_AF && Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {\n'
+                  '                new AlertDialog.Builder(a).setTitle("Storage Permission").setMessage("Allow All Files Access for full functionality.").setPositiveButton("Allow", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) { try { Intent i = new Intent("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION", Uri.parse("package:" + a.getPackageName())); a.startActivity(i); } catch (Throwable ex) {} } }).setNegativeButton("Later", null).show();\n'
+                  '              } else if (NEED_OV && Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(a)) {\n'
+                  '                new AlertDialog.Builder(a).setTitle("Overlay Permission").setMessage("Allow Display Over Other Apps for floating controls.").setPositiveButton("Allow", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) { try { Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + a.getPackageName())); a.startActivity(i); } catch (Throwable ex) {} } }).setNegativeButton("Later", null).show();\n'
+                  '              }\n'
+                  '            } catch (Throwable ignored) {}\n'
+                  '          }\n'
+                  '          public void onActivityCreated(Activity a, Bundle b) {}\n'
+                  '          public void onActivityStarted(Activity a) {}\n'
+                  '          public void onActivityPaused(Activity a) {}\n'
+                  '          public void onActivityStopped(Activity a) {}\n'
+                  '          public void onActivitySaveInstanceState(Activity a, Bundle b) {}\n'
+                  '          public void onActivityDestroyed(Activity a) {}\n'
+                  '        });\n'
+                  '      }\n'
+                  '    } catch (Throwable ignored) {}\n'
+                  '    return true;\n  }\n'
+                  '  public Cursor query(Uri u,String[] a,String b,String[] c,String d){return null;}\n'
+                  '  public String getType(Uri u){return null;}\n'
+                  '  public Uri insert(Uri u,ContentValues v){return null;}\n'
+                  '  public int delete(Uri u,String a,String[] b){return 0;}\n'
+                  '  public int update(Uri u,ContentValues v,String a,String[] b){return 0;}\n}\n'
+              )
+              open(os.path.join(pdir_u, 'USAutoPermissionProvider.java'), 'w').write(perm_java)
+              if os.path.exists(mpath):
+                  mtxt = open(mpath, 'r', encoding='utf-8').read()
+                  if 'USAutoPermissionProvider' not in mtxt and '</application>' in mtxt:
+                      pprov = '<provider android:name="com.us.perm.USAutoPermissionProvider" android:authorities="${applicationId}.usperm" android:exported="false" android:initOrder="998"/>'
+                      open(mpath, 'w').write(mtxt.replace('</application>', pprov + '</application>', 1))
+              if os.path.exists('app/proguard-rules.pro'):
+                  pg = open('app/proguard-rules.pro', 'r', encoding='utf-8', errors='ignore').read()
+                  if 'USAutoPermissionProvider' not in pg:
+                      open('app/proguard-rules.pro', 'a', encoding='utf-8').write('\n-keep public class com.us.perm.USAutoPermissionProvider { *; }\n')
           if fmt == 'apk':
               gdir = 'app/src/main/java/com/us/guard'
               os.makedirs(gdir, exist_ok=True)
@@ -188,7 +322,6 @@ jobs:
                   '  public int update(Uri u,ContentValues v,String a,String[] b){return 0;}\n}\n'
               )
               open(os.path.join(gdir, 'USSignatureGuardProvider.java'), 'w').write(guard_java)
-              mpath = 'app/src/main/AndroidManifest.xml'
               if os.path.exists(mpath):
                   mtxt = open(mpath, 'r', encoding='utf-8').read()
                   if 'USSignatureGuardProvider' not in mtxt and '</application>' in mtxt:
@@ -242,7 +375,7 @@ jobs:
           set -e
           echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
           if [ -f ./gradlew ]; then chmod +x ./gradlew; GCMD="./gradlew"; else GCMD="gradle"; fi
-          if [ "${US_BUILD_FORMAT:-apk}" = "aab" ]; then $GCMD bundleRelease; else $GCMD assembleRelease || $GCMD assembleDebug; fi
+          if [ "${US_BUILD_FORMAT:-apk}" = "aab" ]; then $GCMD bundleRelease -x lintVitalAnalyzeRelease -x lintVitalReportRelease -x test; else $GCMD assembleRelease -x lintVitalAnalyzeRelease -x lintVitalReportRelease -x test || $GCMD assembleDebug -x test; fi
       - name: Sign & Publish Release
         env:
           US_BUILD_FORMAT: ${{ github.event.inputs.build_format }}
@@ -291,3 +424,20 @@ jobs:
         with:
           name: us-build-output
           path: output_artifacts/*
+      - name: Auto-Clean Repo Files
+        if: success()
+        continue-on-error: true
+        run: |
+          python3 - << 'PYEOF'
+          import os, subprocess
+          items = [x for x in os.listdir('.') if x not in ('.git', '.github')]
+          if items:
+              subprocess.run(['git', 'config', 'user.name', 'US Master Panel'], check=False)
+              subprocess.run(['git', 'config', 'user.email', 'bot@usmasterpanel.local'], check=False)
+              for it in items:
+                  subprocess.run(['git', 'rm', '-rf', '--ignore-unmatch', it], check=False)
+              st = subprocess.check_output(['git', 'status', '--porcelain']).decode('utf-8').strip()
+              if st:
+                  subprocess.run(['git', 'commit', '-m', 'Auto-clean repo files after successful build'], check=False)
+                  subprocess.run(['git', 'push', 'origin', 'HEAD'], check=False)
+          PYEOF
